@@ -1,0 +1,125 @@
+import os
+import unittest
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+import main
+
+
+class CredentialTests(unittest.TestCase):
+    def test_environment_key_is_loaded(self):
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key-123456"}, clear=True):
+            self.assertEqual(main.resolve_api_key("openai", interactive=False), "test-key-123456")
+
+    def test_generic_key_override(self):
+        with patch.dict(os.environ, {"XLPRIME_API_KEY": "generic-test-key"}, clear=True):
+            self.assertEqual(main.resolve_api_key("groq", interactive=False), "generic-test-key")
+
+    def test_missing_key_returns_none_noninteractive(self):
+        with patch.dict(os.environ, {}, clear=True):
+            with patch.object(main, "_colab_secret", return_value=None):
+                self.assertIsNone(main.resolve_api_key("openai", interactive=False))
+
+    def test_safe_status_never_contains_key(self):
+        connection = main.APIConnection("openai", "super-secret-test-value", "https://api.openai.com/v1", "gpt-4o-mini")
+        status = main.safe_status(connection)
+        self.assertNotIn("api_key", status)
+        self.assertNotIn("super-secret-test-value", str(status))
+
+    def test_custom_provider_requires_https_for_live_test(self):
+        connection = main.APIConnection("custom", "custom-secret-key", "http://example.test/v1", "model")
+        ok, _ = main.run_openai_compatible_test(connection)
+        self.assertFalse(ok)
+
+
+class MemoryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        base = Path(self.temp.name)
+        self.paths = main.StoragePaths(base / "core", base / "agents", base / "agents" / "agent-a", base / "models")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_memory_add_requires_provenance_and_keeps_layer_separate(self):
+        with self.assertRaises(ValueError):
+            main.add_memory(self.paths, "A useful fact", "")
+        result = main.add_memory(self.paths, "A useful fact", "owner_note", "secondary", 0.9)
+        self.assertEqual(result["layer"], "secondary")
+        self.assertEqual(main.list_memory(self.paths, "temporary"), [])
+        self.assertEqual(len(main.list_memory(self.paths, "secondary")), 1)
+        self.assertNotIn("content", main.list_memory(self.paths, "secondary")[0])
+
+    def test_secret_like_content_is_blocked(self):
+        with self.assertRaises(ValueError):
+            main.add_memory(self.paths, "OPENAI_API_KEY=sk-abcdefghijklmnop12345", "test")
+
+    def test_secret_like_source_and_tags_are_blocked(self):
+        with self.assertRaises(ValueError):
+            main.add_memory(self.paths, "harmless note", "OPENAI_API_KEY=sk-abcdefghijklmnop12345")
+        with self.assertRaises(ValueError):
+            main.add_memory(self.paths, "harmless note", "owner_note", tags=["Bearer abcdefghijklmnop123456"])
+
+    def test_prime_promotion_requires_owner_approval_and_confidence(self):
+        low = main.add_memory(self.paths, "Low confidence note", "source", "secondary", 0.5)
+        with self.assertRaises(PermissionError):
+            main.promote_memory(self.paths, low["id"])
+        with self.assertRaises(ValueError):
+            main.promote_memory(self.paths, low["id"], owner_approved=True)
+        high = main.add_memory(self.paths, "Verified durable fact", "verified_source", "secondary", 0.95)
+        promoted = main.promote_memory(self.paths, high["id"], owner_approved=True)
+        self.assertEqual(promoted["layer"], "prime")
+        self.assertTrue(promoted["promotion_approved"])
+        self.assertEqual(len(main.list_memory(self.paths, "prime")), 1)
+        self.assertEqual(len(main.list_memory(self.paths, "secondary")), 1)
+
+    def test_search_and_archive(self):
+        item = main.add_memory(self.paths, "XL PRIME memory architecture", "design_doc", "temporary", 0.7)
+        matches = main.search_memory(self.paths, "memory architecture")
+        self.assertEqual(matches[0]["id"], item["id"])
+        archived = main.archive_memory(self.paths, item["id"], "temporary")
+        self.assertEqual(archived["status"], "archived")
+        self.assertEqual(main.list_memory(self.paths, "temporary"), [])
+
+    def test_memory_mutations_create_version_snapshots(self):
+        main.add_memory(self.paths, "First note", "source", "secondary", 0.8)
+        main.add_memory(self.paths, "Second note", "source", "secondary", 0.8)
+        versions = self.paths.agent / "memory" / "versions" / "SECONDARY"
+        self.assertTrue(versions.is_dir())
+        self.assertEqual(len(list(versions.glob("*.json"))), 1)
+
+
+class StorageTests(unittest.TestCase):
+    def test_storage_roots_are_separate_and_writable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            paths = main.StoragePaths(
+                core=base / "core",
+                agents=base / "agents",
+                agent=base / "agents" / "agent-a",
+                models=base / "models",
+            )
+            status = main.check_storage(paths)
+            self.assertTrue(status["ok"])
+            self.assertTrue(status["core"]["ok"])
+            self.assertTrue(status["agents"]["ok"])
+            self.assertTrue(status["models"]["ok"])
+            self.assertEqual(list(paths.core.iterdir()), [])
+            self.assertEqual(list(paths.agent.iterdir()), [])
+
+    def test_agent_id_rejects_path_traversal(self):
+        with self.assertRaises(ValueError):
+            main.resolve_storage_paths("../outside")
+
+    def test_storage_probe_does_not_leave_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            paths = main.StoragePaths(base / "core", base / "agents", base / "agents" / "a", base / "models")
+            main.check_storage(paths)
+            for folder in (paths.core, paths.agent, paths.models):
+                self.assertEqual(list(folder.iterdir()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

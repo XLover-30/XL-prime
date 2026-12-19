@@ -8,6 +8,11 @@ Google Drive contains three independent roots:
 ## Data classes
 GitHub source; private persistent data; secrets; ephemeral runtime cache; Owner-approved public exports. Keep these classes separate.
 
+## Initial implementation (Phase 2)
+`main.py` exposes `resolve_storage_paths(agent_id)` and `check_storage(paths)`. It resolves independent Core, Agent and Model roots, validates Agent IDs against path traversal, creates missing directories, then performs a temporary write/read/delete probe. Colab refuses to create storage when `/content/drive/MyDrive` is absent, preventing accidental writes to the ephemeral `/content/drive` mount point. CLI: `python main.py --storage-check --agent-id <agent_id>`; this check does not require an API key.
+
+Environment overrides: `XLPRIME_DATA_ROOT` for the common base, or `XLPRIME_CORE_ROOT`, `XLPRIME_AGENTS_ROOT`, `XLPRIME_MODELS_ROOT` for independent roots.
+
 ## Storage adapter API
 Environment detection, root resolution, read/write validation, object read/write, atomic write, version listing, snapshot, restore and health status.
 
@@ -21,4 +26,4 @@ Versioned JSON/YAML for metadata; database abstraction for queryable records; fi
 Create → validate → persist → index → version → backup → archive/delete under policy. Destructive operations require Owner approval.
 
 ## Tests
-Roots resolve independently; private data stays outside source checkout; write health is validated; backup checksums and export/import are verified.
+Roots resolve independently; private data stays outside source checkout; write health is validated; Agent path traversal is rejected; temporary health probes are removed. Backup checksums and export/import remain future work.
