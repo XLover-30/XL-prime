@@ -5,7 +5,7 @@ Google Colab is the first runtime. Its local filesystem is ephemeral; persistent
 
 ## Startup
 1. Open the Colab notebook and clone/update the public source repository.
-2. Mount Drive and validate read/write when persistent PRIME data is required.
+2. Mount Drive and validate read/write; persistent storage mode fails safely if Drive is not mounted.
 3. Detect Colab runtime.
 4. Read provider credentials from Colab Secrets through `google.colab.userdata`.
 5. Validate credential presence without printing or persisting the value.
@@ -29,6 +29,9 @@ Agents: /content/drive/MyDrive/XL-PRIME-AGENTS/<agent_id>
 Models: /content/drive/MyDrive/XL-PRIME-MODELS
 Ephemeral cache: /content/prime-runtime
 
+## Storage health check
+After mounting Drive, run `!python main.py --storage-check --agent-id default`. The command creates/verifies Core, Agent and Model roots and uses a temporary probe file that is deleted immediately. It does not require an API key. If Drive is not mounted or writable, the command exits non-zero and does not pretend that ephemeral storage is persistent.
+
 ## Entry point
 `main.py` is the one-file application bootstrap. It detects runtime, resolves the credential source, validates the connection and dispatches to Core modules as they are implemented. Do not create separate platform-specific copies of PRIME business logic.
 
@@ -36,4 +39,4 @@ Ephemeral cache: /content/prime-runtime
 Colab sessions reset, GPU availability varies, Drive I/O can be slow, and Colab is not an always-on server. Heavy training may need another GPU host later. Colab Secrets access requires the notebook user to explicitly grant access.
 
 ## Tests
-Missing Drive blocks persistent mode; read-only Drive disables writes; reset restores state; missing Colab Secret produces a safe setup error; no credential is printed or written to disk.
+Missing Drive blocks persistent mode; read-only Drive fails the write probe; storage roots remain outside source checkout; missing Colab Secret produces a safe setup error; no credential is printed or written to disk.
