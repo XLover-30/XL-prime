@@ -69,8 +69,8 @@ def _safe_agent_id(agent_id: str) -> str:
     value = agent_id.strip()
     if not value or value in {".", ".."} or any(ch in value for ch in ("/", "\\", "\\0")):
         raise ValueError("Agent ID must be a simple folder name (letters, numbers, dot, underscore or hyphen).")
-    if not all(ch.isalnum() or ch in "._-" for ch in value):
-        raise ValueError("Agent ID contains unsupported characters.")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", value):
+        raise ValueError("Agent ID must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}.")
     return value
 
 
@@ -345,6 +345,183 @@ def archive_memory(paths: StoragePaths, memory_id: str, layer: str,
 
 
 
+AGENT_REGISTRY_SCHEMA_VERSION = 1
+DEFAULT_AGENT_CAPABILITIES = ["memory.read_own", "memory.write_own", "memory.promote_prime"]
+
+
+def _registry_file(paths):
+    return paths.core / "agent-registry" / "REGISTRY.json"
+
+
+def _reject_secret_tree(value):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            key_name = str(key).casefold().replace("-", "_")
+            if any(term in key_name for term in ("api_key", "token", "password", "secret", "credential", "private_key")):
+                raise ValueError("Agent config blocked: credential-like field names are not allowed.")
+            _reject_secret_content(str(key))
+            _reject_secret_tree(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            _reject_secret_tree(child)
+    elif isinstance(value, str):
+        _reject_secret_content(value)
+
+
+def _load_agent_registry(paths):
+    path = _registry_file(paths)
+    if not path.exists():
+        return {"schema_version": AGENT_REGISTRY_SCHEMA_VERSION, "agents": {}}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError("Agent registry cannot be read safely.") from exc
+    if not isinstance(data, dict) or data.get("schema_version") != AGENT_REGISTRY_SCHEMA_VERSION or not isinstance(data.get("agents"), dict):
+        raise RuntimeError("Invalid Agent registry schema; refusing overwrite.")
+    return data
+
+
+def _write_agent_registry(paths, registry):
+    path = _registry_file(paths)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        versions = path.parent / "versions"
+        versions.mkdir(parents=True, exist_ok=True)
+        (versions / (str(int(time.time() * 1000)) + "-" + uuid.uuid4().hex[:8] + ".json")).write_bytes(path.read_bytes())
+    registry["updated_at"] = _utc_now()
+    tmp = path.with_name(path.name + ".tmp-" + uuid.uuid4().hex)
+    try:
+        with tmp.open("x", encoding="utf-8") as handle:
+            json.dump(registry, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def ensure_agent_registry(paths):
+    registry = _load_agent_registry(paths)
+    if "default" not in registry["agents"]:
+        now = _utc_now()
+        registry["agents"]["default"] = {"id": "default", "name": "Default Agent", "purpose": "Bootstrap workspace", "status": "enabled", "created_at": now, "updated_at": now, "manifest_version": 1, "capabilities": list(DEFAULT_AGENT_CAPABILITIES), "config": {}, "memory_scopes": ["own"]}
+        _write_agent_registry(paths, registry)
+    return registry
+
+
+def create_agent(paths, agent_id, name, purpose="", capabilities=None, config=None):
+    agent_id = _safe_agent_id(agent_id)
+    if not name.strip():
+        raise ValueError("Agent name cannot be empty.")
+    config = config or {}
+    if not isinstance(config, dict):
+        raise ValueError("Agent config must be a JSON object.")
+    _reject_secret_tree(config)
+    caps = sorted(set(capabilities or ["memory.read_own", "memory.write_own"]))
+    allowed = {"memory.read_own", "memory.write_own", "memory.read_prime", "memory.propose_prime", "memory.promote_prime", "memory.archive_prime"}
+    if not set(caps).issubset(allowed):
+        raise ValueError("Unknown Agent capability.")
+    if set(caps) & {"memory.read_prime", "memory.promote_prime", "memory.archive_prime"}:
+        raise PermissionError("Privileged Prime capabilities require a separate Owner grant.")
+    registry = ensure_agent_registry(paths)
+    if agent_id in registry["agents"]:
+        raise ValueError("Agent ID already exists.")
+    now = _utc_now()
+    manifest = {"id": agent_id, "name": name.strip(), "purpose": purpose.strip(), "status": "enabled", "created_at": now, "updated_at": now, "manifest_version": 1, "capabilities": caps, "config": config, "memory_scopes": ["own"]}
+    registry["agents"][agent_id] = manifest
+    _write_agent_registry(paths, registry)
+    for folder in ("memory", "state", "config"):
+        (paths.agents / agent_id / folder).mkdir(parents=True, exist_ok=True)
+    return dict(manifest)
+
+
+def list_agents(paths):
+    registry = ensure_agent_registry(paths)
+    return [{k: v for k, v in item.items() if k != "config"} for _, item in sorted(registry["agents"].items())]
+
+
+def get_agent(paths, agent_id, include_config=False):
+    agent_id = _safe_agent_id(agent_id)
+    item = ensure_agent_registry(paths)["agents"].get(agent_id)
+    if item is None:
+        raise KeyError("Unknown Agent ID.")
+    if item.get("status") != "enabled":
+        raise PermissionError("Agent is disabled.")
+    return dict(item) if include_config else {k: v for k, v in item.items() if k != "config"}
+
+
+def set_agent_status(paths, agent_id, enabled, owner_approved=False):
+    agent_id = _safe_agent_id(agent_id)
+    if agent_id == "default" and not enabled:
+        raise ValueError("The default Agent cannot be disabled.")
+    if not owner_approved:
+        raise PermissionError("Agent lifecycle changes require Owner approval.")
+    registry = ensure_agent_registry(paths)
+    item = registry["agents"].get(agent_id)
+    if item is None:
+        raise KeyError("Unknown Agent ID.")
+    item["status"] = "enabled" if enabled else "disabled"
+    item["updated_at"] = _utc_now()
+    _write_agent_registry(paths, registry)
+    return {"id": agent_id, "status": item["status"]}
+
+
+def grant_agent_capability(paths, agent_id, capability, owner_approved=False):
+    allowed = {"memory.read_own", "memory.write_own", "memory.read_prime", "memory.propose_prime", "memory.promote_prime", "memory.archive_prime"}
+    if capability not in allowed:
+        raise ValueError("Unknown Agent capability.")
+    if not owner_approved:
+        raise PermissionError("Capability grants require Owner approval.")
+    registry = ensure_agent_registry(paths)
+    item = registry["agents"].get(_safe_agent_id(agent_id))
+    if item is None or item.get("status") != "enabled":
+        raise PermissionError("Agent is unknown or disabled.")
+    if capability not in item["capabilities"]:
+        item["capabilities"].append(capability)
+        item["capabilities"].sort()
+        item["updated_at"] = _utc_now()
+        _write_agent_registry(paths, registry)
+    return {"id": agent_id, "capabilities": list(item["capabilities"])}
+
+
+def authorize_agent(paths, agent_id, capability):
+    item = get_agent(paths, agent_id, include_config=True)
+    if capability not in item["capabilities"]:
+        raise PermissionError("Agent lacks required capability: " + capability)
+    return item
+
+
+def agent_memory_paths(paths, agent_id):
+    authorize_agent(paths, agent_id, "memory.read_own")
+    return StoragePaths(paths.core, paths.agents, paths.agents / _safe_agent_id(agent_id), paths.models)
+
+
+def agent_add_memory(paths, agent_id, content, source, layer="temporary", confidence=0.5):
+    if layer not in {"temporary", "secondary"}:
+        raise PermissionError("Agents cannot write directly to Prime Memory.")
+    authorize_agent(paths, agent_id, "memory.write_own")
+    return add_memory(agent_memory_paths(paths, agent_id), content, source, layer, confidence)
+
+
+def agent_search_memory(paths, agent_id, query):
+    item = authorize_agent(paths, agent_id, "memory.read_own")
+    layers = ["temporary", "secondary"]
+    if "memory.read_prime" in item["capabilities"]:
+        layers.append("prime")
+    return search_memory(agent_memory_paths(paths, agent_id), query, layers=layers)
+
+
+def agent_promote_memory(paths, agent_id, memory_id, owner_approved=False):
+    authorize_agent(paths, agent_id, "memory.promote_prime")
+    return promote_memory(agent_memory_paths(paths, agent_id), memory_id, owner_approved)
+
+
+def agent_archive_memory(paths, agent_id, memory_id, layer, owner_approved=False):
+    cap = "memory.archive_prime" if layer == "prime" else "memory.write_own"
+    authorize_agent(paths, agent_id, cap)
+    return archive_memory(agent_memory_paths(paths, agent_id), memory_id, layer, owner_approved)
+
+
 def _colab_secret(names: list[str]) -> Optional[str]:
     """Read a Colab Secret without printing it. Missing/inaccessible secrets are ignored."""
     if detect_runtime() != "colab":
@@ -461,6 +638,14 @@ def main() -> int:
     parser.add_argument("--test-api", action="store_true", help="Make a live HTTPS /models check for supported providers.")
     parser.add_argument("--storage-check", action="store_true", help="Create and verify the Core, Agent and Model data roots.")
     parser.add_argument("--agent-id", default=os.getenv("XLPRIME_AGENT_ID", "default"), help="Agent-specific private storage folder name.")
+    parser.add_argument("--agent-create", metavar="AGENT_ID", help="Create a registered Agent.")
+    parser.add_argument("--agent-name", default="", help="Display name for --agent-create.")
+    parser.add_argument("--agent-purpose", default="", help="Purpose for --agent-create.")
+    parser.add_argument("--agent-list", action="store_true", help="List registered Agents.")
+    parser.add_argument("--agent-show", metavar="AGENT_ID", help="Show an Agent manifest.")
+    parser.add_argument("--agent-disable", metavar="AGENT_ID", help="Disable an Agent (requires --owner-approved).")
+    parser.add_argument("--agent-enable", metavar="AGENT_ID", help="Enable an Agent (requires --owner-approved).")
+    parser.add_argument("--agent-grant", metavar="CAPABILITY", help="Grant capability to --agent-id (requires --owner-approved).")
     parser.add_argument("--memory-add", help="Add memory content (shell history may retain command arguments; avoid secrets).")
     parser.add_argument("--memory-layer", choices=["temporary", "secondary"], default="temporary")
     parser.add_argument("--memory-source", help="Required provenance label for --memory-add.")
@@ -474,27 +659,47 @@ def main() -> int:
     args = parser.parse_args()
 
     print_banner()
-    if args.memory_add or args.memory_list or args.memory_search or args.memory_promote or args.memory_archive:
+    if (args.agent_create or args.agent_list or args.agent_show or args.agent_disable or
+            args.agent_enable or args.agent_grant or args.memory_add or args.memory_list or
+            args.memory_search or args.memory_promote or args.memory_archive):
         try:
             paths = resolve_storage_paths(args.agent_id)
             storage_status = check_storage(paths)
             if not storage_status.get("ok"):
                 print("Persistent storage is unavailable; memory operation cancelled.", file=sys.stderr)
                 return 4
-            if args.memory_add:
+            ensure_agent_registry(paths)
+            if args.agent_create:
+                result = create_agent(paths, args.agent_create, args.agent_name, args.agent_purpose)
+                print(json.dumps({k: v for k, v in result.items() if k != "config"}, ensure_ascii=False, indent=2))
+            elif args.agent_list:
+                print(json.dumps(list_agents(paths), ensure_ascii=False, indent=2))
+            elif args.agent_show:
+                print(json.dumps(get_agent(paths, args.agent_show, include_config=True), ensure_ascii=False, indent=2))
+            elif args.agent_disable:
+                print(json.dumps(set_agent_status(paths, args.agent_disable, False, args.owner_approved), indent=2))
+            elif args.agent_enable:
+                print(json.dumps(set_agent_status(paths, args.agent_enable, True, args.owner_approved), indent=2))
+            elif args.agent_grant:
+                print(json.dumps(grant_agent_capability(paths, args.agent_id, args.agent_grant, args.owner_approved), indent=2))
+            elif args.memory_add:
                 if not args.memory_source:
                     raise ValueError("--memory-source is required when adding memory.")
-                result = add_memory(paths, args.memory_add, args.memory_source, args.memory_layer, args.memory_confidence)
+                result = agent_add_memory(paths, args.agent_id, args.memory_add, args.memory_source, args.memory_layer, args.memory_confidence)
                 print(json.dumps(result, ensure_ascii=False, indent=2))
             elif args.memory_list:
-                print(json.dumps(list_memory(paths, args.memory_list), ensure_ascii=False, indent=2))
+                scoped = agent_memory_paths(paths, args.agent_id)
+                authorize_agent(paths, args.agent_id, "memory.read_own")
+                if args.memory_list == "prime":
+                    authorize_agent(paths, args.agent_id, "memory.read_prime")
+                print(json.dumps(list_memory(scoped, args.memory_list), ensure_ascii=False, indent=2))
             elif args.memory_search:
-                print(json.dumps(search_memory(paths, args.memory_search), ensure_ascii=False, indent=2))
+                print(json.dumps(agent_search_memory(paths, args.agent_id, args.memory_search), ensure_ascii=False, indent=2))
             elif args.memory_promote:
-                result = promote_memory(paths, args.memory_promote, args.owner_approved)
+                result = agent_promote_memory(paths, args.agent_id, args.memory_promote, args.owner_approved)
                 print(json.dumps(result, ensure_ascii=False, indent=2))
             elif args.memory_archive:
-                result = archive_memory(paths, args.memory_archive, args.memory_archive_layer, args.owner_approved)
+                result = agent_archive_memory(paths, args.agent_id, args.memory_archive, args.memory_archive_layer, args.owner_approved)
                 print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         except (ValueError, RuntimeError, PermissionError, KeyError) as exc:

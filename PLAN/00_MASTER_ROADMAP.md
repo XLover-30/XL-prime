@@ -12,11 +12,11 @@ Implement repository-root `main.py` as the common Python entry point. Detect Col
 ## Phase 3 — Three-layer Memory (IMPLEMENTATION IN PROGRESS)
 `main.py` implements Agent-private Temporary (seven-day expiry) and Secondary Memory, Core-shared Prime Memory, provenance/confidence metadata, lexical search, secret-pattern rejection, version snapshots, archive and explicit Owner-approved promotion at confidence >= 0.80. Remaining: automatic conversation extraction, semantic retrieval, concurrent-writer safety, transactional promotion/recovery and Owner acceptance.
 
-## Phase 4 — Agent Registry & Isolation
-Agent manifests, lifecycle, dedicated memory/state/config, shared Prime Memory broker. Exit: unauthorized cross-Agent access is denied.
-Agent manifests, lifecycle, dedicated memory/state/config, shared Prime Memory broker. Exit: unauthorized cross-Agent access is denied.
+## Phase 4 — Agent Registry & Isolation (MVP IMPLEMENTED; ACCEPTANCE IN PROGRESS)
+Core-persisted Agent manifests, create/list/show/enable/disable lifecycle, dedicated memory/state/config roots, strict Agent IDs, recursive secret rejection in config, capability grants, and API-level scoped memory access. Unknown/disabled Agents are denied; own Temporary/Secondary are isolated; Prime read requires an explicit grant; direct Prime writes are denied. Remaining: authenticated Owner identity, transactional registry operations, multi-writer locking and end-to-end adversarial acceptance.
 
-## Phase 5 — Auto Sync & Recovery
+## Phase 5 — Auto Sync & Recovery (NEXT)
+
 Local working copies, append-only journal, event IDs, serialized coordinator, conflict detection, snapshots and restore. Exit: replay, interruption and recovery tests pass.
 
 ## Phase 6 — Governance & Provider Expansion
