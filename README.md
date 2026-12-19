@@ -30,6 +30,7 @@ The entry point detects the runtime and loads credentials without saving them. I
 ```python
 !git clone https://github.com/XLover-30/XL-prime.git
 %cd XL-prime
+!python main.py --storage-check --agent-id default
 !python main.py --provider openai --model gpt-4o-mini --check
 ```
 
@@ -66,13 +67,25 @@ Do not paste a real key into GitHub or a shared notebook cell. For persistent lo
 
 Generic override: `XLPRIME_API_KEY`. Provider selection: `XLPRIME_PROVIDER`. Model selection: `XLPRIME_MODEL`.
 
+## Storage layout
+
+`--storage-check` creates and verifies separate persistent roots outside the Git checkout:
+
+- Colab: `/content/drive/MyDrive/XL-PRIME-CORE`, `XL-PRIME-AGENTS/<agent_id>`, `XL-PRIME-MODELS`.
+- Termux: `~/xl-prime-data/` with the same three subfolders.
+- Linux/macOS: `~/.xl-prime/data/` with the same three subfolders.
+- Windows: `%LOCALAPPDATA%/XLPrime/data/` with the same three subfolders.
+
+Override with `XLPRIME_DATA_ROOT`, or set `XLPRIME_CORE_ROOT`, `XLPRIME_AGENTS_ROOT`, and `XLPRIME_MODELS_ROOT` independently. On Colab, Drive must already be mounted; the check fails safely if it is not. The health probe creates a temporary file, reads it back, then removes it.
+
 ## Commands
 
 - `python main.py` — start setup, prompt for a key securely if needed.
 - `python main.py --check` — validate credential presence without a network call.
+- `python main.py --storage-check --agent-id default` — create and verify Core, Agent and Model storage roots without requiring an API key.
 - `python main.py --test-api` — live HTTPS check for OpenAI-compatible providers.
 - `python main.py --provider groq --model llama-3.3-70b-versatile --check`
 
 ## Current implementation boundary
 
-This is the first bootstrap/API-connection milestone, not the complete PRIME Brain, Memory, Agent, Sync, or Training implementation. Unsupported provider live-test adapters will be added separately. No key is persisted by this version.
+The bootstrap, device-local API credential plumbing, storage-root resolution and read/write health checks are implemented. Memory, Agent registry, Sync, backup/restore and Training are not implemented yet. Unsupported provider live-test adapters will be added separately. No key is persisted by this version.
