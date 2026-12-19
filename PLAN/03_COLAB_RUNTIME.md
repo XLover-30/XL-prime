@@ -1,17 +1,25 @@
 # 03 — Colab Runtime
+
 ## Purpose
-Google Colab is the first runtime. Its local filesystem is ephemeral; persistent user data must be stored on mounted Google Drive.
+Google Colab is the first runtime. Its local filesystem is ephemeral; persistent user data must be stored on mounted Google Drive. The single supported application entry point is repository-root `main.py`; notebooks are launch/setup surfaces, not separate application implementations.
 
 ## Startup
-1. Start notebook and check packages.
-2. Mount Drive and validate read/write.
-3. Clone or update approved GitHub source.
-4. Detect Colab runtime.
-5. Resolve Core, Agent and Model roots.
-6. Validate schema and storage.
-7. Initialize secrets and Governance.
-8. Select Agent ID and load only its permitted data.
-9. Recover journal and start services.
+1. Open the Colab notebook and clone/update the public source repository.
+2. Mount Drive and validate read/write when persistent PRIME data is required.
+3. Detect Colab runtime.
+4. Read provider credentials from Colab Secrets through `google.colab.userdata`.
+5. Validate credential presence without printing or persisting the value.
+6. Initialize the API connector and selected provider adapter.
+7. Resolve Core, Agent and Model roots.
+8. Validate schema/storage, initialize Governance, recover session and start available modules.
+
+## Colab API setup — mandatory
+- In Colab's Secrets panel, create `OPENAI_API_KEY` (or `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`).
+- Enable notebook access for the selected secret.
+- Clone the repository, then run `!python main.py --provider openai --model gpt-4o-mini --check`.
+- The code reads the secret at runtime. It must never be copied into a notebook cell, source file, Drive config, GitHub, log or output.
+- If the secret is unavailable, fail safely with setup instructions. Never silently switch to a key stored in GitHub.
+- Live API connectivity test is optional and must use HTTPS.
 
 ## Paths
 Source: /content/XL-prime
@@ -21,13 +29,11 @@ Agents: /content/drive/MyDrive/XL-PRIME-AGENTS/<agent_id>
 Models: /content/drive/MyDrive/XL-PRIME-MODELS
 Ephemeral cache: /content/prime-runtime
 
-## Notebooks
-prime_core.ipynb, memory_agent.ipynb, universe_agent.ipynb, creative_agent.ipynb, research_agent.ipynb, agent_factory.ipynb and training_lab.ipynb.
-
-Every notebook identifies Agent ID and unique runtime session. No hard-coded credentials. Startup fails safely if persistent storage is unavailable. Shutdown performs bounded sync; interrupted writes are recovered from durable journal entries.
+## Entry point
+`main.py` is the one-file application bootstrap. It detects runtime, resolves the credential source, validates the connection and dispatches to Core modules as they are implemented. Do not create separate platform-specific copies of PRIME business logic.
 
 ## Limitations
-Colab sessions reset, GPU availability varies, Drive I/O can be slow, and Colab is not an always-on server. Heavy training may need another GPU host later.
+Colab sessions reset, GPU availability varies, Drive I/O can be slow, and Colab is not an always-on server. Heavy training may need another GPU host later. Colab Secrets access requires the notebook user to explicitly grant access.
 
 ## Tests
-Missing Drive blocks persistent mode; read-only Drive disables writes; reset restores state; separate Agent IDs resolve separate roots.
+Missing Drive blocks persistent mode; read-only Drive disables writes; reset restores state; missing Colab Secret produces a safe setup error; no credential is printed or written to disk.
