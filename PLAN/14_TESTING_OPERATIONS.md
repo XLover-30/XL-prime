@@ -1,0 +1,21 @@
+# 14 — Testing & Operations
+## Test layers
+Unit, integration, security, recovery, regression, portability and Owner acceptance tests.
+
+## Test data
+Use synthetic non-sensitive fixtures in GitHub. Never copy private production data into tests or logs.
+
+## Observability
+Structured logs with correlation ID, Agent ID, session ID, event ID, latency, status and error category. Redact secrets and sensitive content; define retention.
+
+## Health dashboard
+Runtime health, Drive read/write health, pending sync events, conflicts, Memory counts by layer, Agent status, API budget, model evaluation, backup freshness and approval queue.
+
+## Release gate
+A phase is complete only when scope is implemented, acceptance tests pass, relevant security/recovery checks pass, docs are updated, limitations are recorded and Owner approves.
+
+## Runbooks
+Colab startup failure; Drive permission failure; sync conflict; backup restore; secret rotation; Agent disable/archive; model rollback; data export/deletion; GitHub secret incident.
+
+## MVP
+Colab bootstrap, separate Drive storage, three-layer Memory foundation, isolated Agent registry, basic sync/recovery and safe governance baseline. MVP does not imply complete UI, every provider, fine-tuning or public services.
