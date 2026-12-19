@@ -121,5 +121,74 @@ class StorageTests(unittest.TestCase):
                 self.assertEqual(list(folder.iterdir()), [])
 
 
+class AgentRegistryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        base = Path(self.temp.name)
+        self.paths = main.StoragePaths(base / "core", base / "agents", base / "agents" / "default", base / "models")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_default_agent_bootstraps_with_limited_permissions(self):
+        manifest = main.get_agent(self.paths, "default")
+        self.assertEqual(manifest["status"], "enabled")
+        self.assertIn("memory.read_own", manifest["capabilities"])
+        self.assertNotIn("memory.read_prime", manifest["capabilities"])
+
+    def test_unknown_agent_cannot_access_storage_or_memory(self):
+        with self.assertRaises(KeyError):
+            main.agent_add_memory(self.paths, "ghost", "private note", "test")
+        with self.assertRaises(KeyError):
+            main.agent_memory_paths(self.paths, "ghost")
+
+    def test_agents_have_separate_private_memory(self):
+        main.ensure_agent_registry(self.paths)
+        main.create_agent(self.paths, "agent-b", "Agent B")
+        main.agent_add_memory(self.paths, "default", "alpha private", "test")
+        main.agent_add_memory(self.paths, "agent-b", "beta private", "test")
+        a = main.agent_search_memory(self.paths, "default", "alpha")
+        b = main.agent_search_memory(self.paths, "agent-b", "alpha")
+        self.assertEqual(len(a), 1)
+        self.assertEqual(b, [])
+
+    def test_agent_cannot_read_prime_without_explicit_grant(self):
+        main.ensure_agent_registry(self.paths)
+        with self.assertRaises(PermissionError):
+            main.agent_search_memory(self.paths, "default", "shared")
+        main.grant_agent_capability(self.paths, "default", "memory.read_prime", owner_approved=True)
+        self.assertEqual(main.agent_search_memory(self.paths, "default", "shared"), [])
+
+    def test_agent_cannot_write_prime_directly(self):
+        with self.assertRaises(PermissionError):
+            main.agent_add_memory(self.paths, "default", "direct prime", "test", layer="prime")
+
+    def test_secret_values_are_rejected_from_agent_config(self):
+        with self.assertRaises(ValueError):
+            main.create_agent(self.paths, "unsafe", "Unsafe", config={"nested": {"api_key": "sk-abcdefghijklmnop12345"}})
+
+    def test_unknown_capability_and_unapproved_grant_are_denied(self):
+        main.ensure_agent_registry(self.paths)
+        with self.assertRaises(ValueError):
+            main.grant_agent_capability(self.paths, "default", "filesystem.root")
+        with self.assertRaises(PermissionError):
+            main.grant_agent_capability(self.paths, "default", "memory.read_prime")
+
+    def test_disabled_agent_is_denied_and_can_be_reenabled(self):
+        main.ensure_agent_registry(self.paths)
+        main.create_agent(self.paths, "worker-1", "Worker")
+        main.set_agent_status(self.paths, "worker-1", False, owner_approved=True)
+        with self.assertRaises(PermissionError):
+            main.agent_add_memory(self.paths, "worker-1", "blocked", "test")
+        main.set_agent_status(self.paths, "worker-1", True, owner_approved=True)
+        self.assertEqual(main.get_agent(self.paths, "worker-1")["status"], "enabled")
+
+    def test_default_agent_cannot_be_disabled_and_ids_are_strict(self):
+        with self.assertRaises(ValueError):
+            main.set_agent_status(self.paths, "default", False, owner_approved=True)
+        with self.assertRaises(ValueError):
+            main.create_agent(self.paths, "../escape", "Bad")
+
+
 if __name__ == "__main__":
     unittest.main()
