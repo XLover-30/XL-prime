@@ -163,9 +163,11 @@ class AgentRegistryTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             main.agent_add_memory(self.paths, "default", "direct prime", "test", layer="prime")
 
-    def test_secret_values_are_rejected_from_agent_config(self):
+    def test_secret_values_and_credential_field_names_are_rejected_from_agent_config(self):
         with self.assertRaises(ValueError):
             main.create_agent(self.paths, "unsafe", "Unsafe", config={"nested": {"api_key": "sk-abcdefghijklmnop12345"}})
+        with self.assertRaises(ValueError):
+            main.create_agent(self.paths, "unsafe2", "Unsafe", config={"api_key": "placeholder"})
 
     def test_unknown_capability_and_unapproved_grant_are_denied(self):
         main.ensure_agent_registry(self.paths)
