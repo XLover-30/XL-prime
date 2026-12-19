@@ -55,6 +55,12 @@ class MemoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             main.add_memory(self.paths, "OPENAI_API_KEY=sk-abcdefghijklmnop12345", "test")
 
+    def test_secret_like_source_and_tags_are_blocked(self):
+        with self.assertRaises(ValueError):
+            main.add_memory(self.paths, "harmless note", "OPENAI_API_KEY=sk-abcdefghijklmnop12345")
+        with self.assertRaises(ValueError):
+            main.add_memory(self.paths, "harmless note", "owner_note", tags=["Bearer abcdefghijklmnop123456"])
+
     def test_prime_promotion_requires_owner_approval_and_confidence(self):
         low = main.add_memory(self.paths, "Low confidence note", "source", "secondary", 0.5)
         with self.assertRaises(PermissionError):
