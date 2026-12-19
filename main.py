@@ -345,6 +345,180 @@ def archive_memory(paths: StoragePaths, memory_id: str, layer: str,
 
 
 
+AGENT_REGISTRY_SCHEMA_VERSION = 1
+DEFAULT_AGENT_CAPABILITIES = ["memory.read_own", "memory.write_own", "memory.promote_prime"]
+
+
+def _registry_file(paths):
+    return paths.core / "agent-registry" / "REGISTRY.json"
+
+
+def _reject_secret_tree(value):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            _reject_secret_content(str(key))
+            _reject_secret_tree(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            _reject_secret_tree(child)
+    elif isinstance(value, str):
+        _reject_secret_content(value)
+
+
+def _load_agent_registry(paths):
+    path = _registry_file(paths)
+    if not path.exists():
+        return {"schema_version": AGENT_REGISTRY_SCHEMA_VERSION, "agents": {}}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError("Agent registry cannot be read safely.") from exc
+    if not isinstance(data, dict) or data.get("schema_version") != AGENT_REGISTRY_SCHEMA_VERSION or not isinstance(data.get("agents"), dict):
+        raise RuntimeError("Invalid Agent registry schema; refusing overwrite.")
+    return data
+
+
+def _write_agent_registry(paths, registry):
+    path = _registry_file(paths)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        versions = path.parent / "versions"
+        versions.mkdir(parents=True, exist_ok=True)
+        (versions / (str(int(time.time() * 1000)) + "-" + uuid.uuid4().hex[:8] + ".json")).write_bytes(path.read_bytes())
+    registry["updated_at"] = _utc_now()
+    tmp = path.with_name(path.name + ".tmp-" + uuid.uuid4().hex)
+    try:
+        with tmp.open("x", encoding="utf-8") as handle:
+            json.dump(registry, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def ensure_agent_registry(paths):
+    registry = _load_agent_registry(paths)
+    if "default" not in registry["agents"]:
+        now = _utc_now()
+        registry["agents"]["default"] = {"id": "default", "name": "Default Agent", "purpose": "Bootstrap workspace", "status": "enabled", "created_at": now, "updated_at": now, "manifest_version": 1, "capabilities": list(DEFAULT_AGENT_CAPABILITIES), "config": {}, "memory_scopes": ["own"]}
+        _write_agent_registry(paths, registry)
+    return registry
+
+
+def create_agent(paths, agent_id, name, purpose="", capabilities=None, config=None):
+    agent_id = _safe_agent_id(agent_id)
+    if not name.strip():
+        raise ValueError("Agent name cannot be empty.")
+    config = config or {}
+    if not isinstance(config, dict):
+        raise ValueError("Agent config must be a JSON object.")
+    _reject_secret_tree(config)
+    caps = sorted(set(capabilities or ["memory.read_own", "memory.write_own"]))
+    allowed = {"memory.read_own", "memory.write_own", "memory.read_prime", "memory.propose_prime", "memory.promote_prime", "memory.archive_prime"}
+    if not set(caps).issubset(allowed):
+        raise ValueError("Unknown Agent capability.")
+    if set(caps) & {"memory.read_prime", "memory.promote_prime", "memory.archive_prime"}:
+        raise PermissionError("Privileged Prime capabilities require a separate Owner grant.")
+    registry = ensure_agent_registry(paths)
+    if agent_id in registry["agents"]:
+        raise ValueError("Agent ID already exists.")
+    now = _utc_now()
+    manifest = {"id": agent_id, "name": name.strip(), "purpose": purpose.strip(), "status": "enabled", "created_at": now, "updated_at": now, "manifest_version": 1, "capabilities": caps, "config": config, "memory_scopes": ["own"]}
+    registry["agents"][agent_id] = manifest
+    _write_agent_registry(paths, registry)
+    for folder in ("memory", "state", "config"):
+        (paths.agents / agent_id / folder).mkdir(parents=True, exist_ok=True)
+    return dict(manifest)
+
+
+def list_agents(paths):
+    registry = ensure_agent_registry(paths)
+    return [{k: v for k, v in item.items() if k != "config"} for _, item in sorted(registry["agents"].items())]
+
+
+def get_agent(paths, agent_id, include_config=False):
+    agent_id = _safe_agent_id(agent_id)
+    item = ensure_agent_registry(paths)["agents"].get(agent_id)
+    if item is None:
+        raise KeyError("Unknown Agent ID.")
+    if item.get("status") != "enabled":
+        raise PermissionError("Agent is disabled.")
+    return dict(item) if include_config else {k: v for k, v in item.items() if k != "config"}
+
+
+def set_agent_status(paths, agent_id, enabled, owner_approved=False):
+    agent_id = _safe_agent_id(agent_id)
+    if agent_id == "default" and not enabled:
+        raise ValueError("The default Agent cannot be disabled.")
+    if not owner_approved:
+        raise PermissionError("Agent lifecycle changes require Owner approval.")
+    registry = ensure_agent_registry(paths)
+    item = registry["agents"].get(agent_id)
+    if item is None:
+        raise KeyError("Unknown Agent ID.")
+    item["status"] = "enabled" if enabled else "disabled"
+    item["updated_at"] = _utc_now()
+    _write_agent_registry(paths, registry)
+    return {"id": agent_id, "status": item["status"]}
+
+
+def grant_agent_capability(paths, agent_id, capability, owner_approved=False):
+    allowed = {"memory.read_own", "memory.write_own", "memory.read_prime", "memory.propose_prime", "memory.promote_prime", "memory.archive_prime"}
+    if capability not in allowed:
+        raise ValueError("Unknown Agent capability.")
+    if not owner_approved:
+        raise PermissionError("Capability grants require Owner approval.")
+    registry = ensure_agent_registry(paths)
+    item = registry["agents"].get(_safe_agent_id(agent_id))
+    if item is None or item.get("status") != "enabled":
+        raise PermissionError("Agent is unknown or disabled.")
+    if capability not in item["capabilities"]:
+        item["capabilities"].append(capability)
+        item["capabilities"].sort()
+        item["updated_at"] = _utc_now()
+        _write_agent_registry(paths, registry)
+    return {"id": agent_id, "capabilities": list(item["capabilities"])}
+
+
+def authorize_agent(paths, agent_id, capability):
+    item = get_agent(paths, agent_id, include_config=True)
+    if capability not in item["capabilities"]:
+        raise PermissionError("Agent lacks required capability: " + capability)
+    return item
+
+
+def agent_memory_paths(paths, agent_id):
+    authorize_agent(paths, agent_id, "memory.read_own")
+    return StoragePaths(paths.core, paths.agents, paths.agents / _safe_agent_id(agent_id), paths.models)
+
+
+def agent_add_memory(paths, agent_id, content, source, layer="temporary", confidence=0.5):
+    if layer not in {"temporary", "secondary"}:
+        raise PermissionError("Agents cannot write directly to Prime Memory.")
+    authorize_agent(paths, agent_id, "memory.write_own")
+    return add_memory(agent_memory_paths(paths, agent_id), content, source, layer, confidence)
+
+
+def agent_search_memory(paths, agent_id, query):
+    item = authorize_agent(paths, agent_id, "memory.read_own")
+    layers = ["temporary", "secondary"]
+    if "memory.read_prime" in item["capabilities"]:
+        layers.append("prime")
+    return search_memory(agent_memory_paths(paths, agent_id), query, layers=layers)
+
+
+def agent_promote_memory(paths, agent_id, memory_id, owner_approved=False):
+    authorize_agent(paths, agent_id, "memory.promote_prime")
+    return promote_memory(agent_memory_paths(paths, agent_id), memory_id, owner_approved)
+
+
+def agent_archive_memory(paths, agent_id, memory_id, layer, owner_approved=False):
+    cap = "memory.archive_prime" if layer == "prime" else "memory.write_own"
+    authorize_agent(paths, agent_id, cap)
+    return archive_memory(agent_memory_paths(paths, agent_id), memory_id, layer, owner_approved)
+
+
 def _colab_secret(names: list[str]) -> Optional[str]:
     """Read a Colab Secret without printing it. Missing/inaccessible secrets are ignored."""
     if detect_runtime() != "colab":
