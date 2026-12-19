@@ -1,5 +1,7 @@
 import os
 import unittest
+import tempfile
+from pathlib import Path
 from unittest.mock import patch
 
 import main
@@ -29,6 +31,37 @@ class CredentialTests(unittest.TestCase):
         connection = main.APIConnection("custom", "custom-secret-key", "http://example.test/v1", "model")
         ok, _ = main.run_openai_compatible_test(connection)
         self.assertFalse(ok)
+
+
+class StorageTests(unittest.TestCase):
+    def test_storage_roots_are_separate_and_writable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            paths = main.StoragePaths(
+                core=base / "core",
+                agents=base / "agents",
+                agent=base / "agents" / "agent-a",
+                models=base / "models",
+            )
+            status = main.check_storage(paths)
+            self.assertTrue(status["ok"])
+            self.assertTrue(status["core"]["ok"])
+            self.assertTrue(status["agents"]["ok"])
+            self.assertTrue(status["models"]["ok"])
+            self.assertEqual(list(paths.core.iterdir()), [])
+            self.assertEqual(list(paths.agent.iterdir()), [])
+
+    def test_agent_id_rejects_path_traversal(self):
+        with self.assertRaises(ValueError):
+            main.resolve_storage_paths("../outside")
+
+    def test_storage_probe_does_not_leave_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            paths = main.StoragePaths(base / "core", base / "agents", base / "agents" / "a", base / "models")
+            main.check_storage(paths)
+            for folder in (paths.core, paths.agent, paths.models):
+                self.assertEqual(list(folder.iterdir()), [])
 
 
 if __name__ == "__main__":
