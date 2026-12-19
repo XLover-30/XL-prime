@@ -356,6 +356,9 @@ def _registry_file(paths):
 def _reject_secret_tree(value):
     if isinstance(value, dict):
         for key, child in value.items():
+            key_name = str(key).casefold().replace("-", "_")
+            if any(term in key_name for term in ("api_key", "token", "password", "secret", "credential", "private_key")):
+                raise ValueError("Agent config blocked: credential-like field names are not allowed.")
             _reject_secret_content(str(key))
             _reject_secret_tree(child)
     elif isinstance(value, (list, tuple)):
