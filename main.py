@@ -63,7 +63,7 @@ class StoragePaths:
 
 def _safe_agent_id(agent_id: str) -> str:
     value = agent_id.strip()
-    if not value or value in {".", ".."} or any(ch in value for ch in ("/", "\\\\", "\\0")):
+    if not value or value in {".", ".."} or any(ch in value for ch in ("/", "\\", "\\0")):
         raise ValueError("Agent ID must be a simple folder name (letters, numbers, dot, underscore or hyphen).")
     if not all(ch.isalnum() or ch in "._-" for ch in value):
         raise ValueError("Agent ID contains unsupported characters.")
@@ -101,6 +101,13 @@ def resolve_storage_paths(agent_id: str = "default") -> StoragePaths:
 def check_storage(paths: StoragePaths, create: bool = True) -> dict:
     """Create roots if requested and verify each with a temporary write/read/delete probe."""
     results = {}
+    if detect_runtime() == "colab" and not Path("/content/drive/MyDrive").is_dir():
+        return {
+            "ok": False,
+            "runtime": "colab",
+            "drive_mounted": False,
+            "error": "Google Drive is not mounted; mount Drive before creating persistent storage roots.",
+        }
     for label, path in (("core", paths.core), ("agents", paths.agent), ("models", paths.models)):
         try:
             if create:
