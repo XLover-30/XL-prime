@@ -3,19 +3,19 @@
 ## Phase 0 — Planning & Security Baseline
 Approve architecture, device-local credential policy, data boundaries, interfaces and acceptance criteria. Exit: no unresolved secret-storage design.
 
-## Phase 1 — Single-file Bootstrap & API Connection (IMPLEMENTED BASELINE)
+## Phase 1 — Single-file Bootstrap & API Connection (MERGED BASELINE)
 Implement repository-root `main.py` as the common Python entry point. Detect Colab/Termux/desktop runtime; resolve credentials from Colab Secrets or device-local environment/secret source; validate without logging or persisting keys; initialize provider adapters. Add `.gitignore`, setup documentation and synthetic credential tests. Exit: Colab Secret can be read after clone; missing key fails safely; repository contains no key; same CLI works on a local device with environment injection.
 
-## Phase 2 — Colab Runtime & Storage (IMPLEMENTATION IN PROGRESS)
+## Phase 2 — Colab Runtime & Storage (MVP MERGED; MANUAL ACCEPTANCE OUTSTANDING)
 `main.py` now resolves separate Core/Agent/Model roots for Colab and local platforms, rejects unsafe Agent IDs, checks read/write by a temporary probe, and fails safely when Colab Drive is not mounted. Colab launcher runs the storage check. CI compiles Python and runs unit tests. Remaining exit criteria: verify real Colab Drive mount/read-only behavior, restart persistence, and Owner acceptance.
 
-## Phase 3 — Three-layer Memory (IMPLEMENTATION IN PROGRESS)
+## Phase 3 — Three-layer Memory (MVP MERGED; EXTENSIONS OUTSTANDING)
 `main.py` implements Agent-private Temporary (seven-day expiry) and Secondary Memory, Core-shared Prime Memory, provenance/confidence metadata, lexical search, secret-pattern rejection, version snapshots, archive and explicit Owner-approved promotion at confidence >= 0.80. Remaining: automatic conversation extraction, semantic retrieval, concurrent-writer safety, transactional promotion/recovery and Owner acceptance.
 
-## Phase 4 — Agent Registry & Isolation (MVP IMPLEMENTED; ACCEPTANCE IN PROGRESS)
+## Phase 4 — Agent Registry & Isolation (MVP MERGED; SECURITY HARDENING OUTSTANDING)
 Core-persisted Agent manifests, create/list/show/enable/disable lifecycle, dedicated memory/state/config roots, strict Agent IDs, recursive secret rejection in config, capability grants, and API-level scoped memory access. Unknown/disabled Agents are denied; own Temporary/Secondary are isolated; Prime read requires an explicit grant; direct Prime writes are denied. Remaining: authenticated Owner identity, transactional registry operations, multi-writer locking and end-to-end adversarial acceptance.
 
-## Phase 5 — Auto Sync & Recovery (NEXT)
+## Phase 5 — Sync, Journal & Recovery (NEXT — NOT STARTED)
 
 Local working copies, append-only journal, event IDs, serialized coordinator, conflict detection, snapshots and restore. Exit: replay, interruption and recovery tests pass.
 
