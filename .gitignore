@@ -1,0 +1,26 @@
+# Secrets and local credentials — NEVER commit
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+secrets.json
+credentials.json
+api_keys*
+*_secrets*
+
+# Runtime and private XL PRIME data
+prime-data/
+prime-runtime/
+XL-PRIME-CORE/
+XL-PRIME-AGENTS/
+XL-PRIME-MODELS/
+*.sqlite
+*.sqlite3
+*.db
+*.log
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
