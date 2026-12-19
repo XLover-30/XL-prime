@@ -69,8 +69,8 @@ def _safe_agent_id(agent_id: str) -> str:
     value = agent_id.strip()
     if not value or value in {".", ".."} or any(ch in value for ch in ("/", "\\", "\\0")):
         raise ValueError("Agent ID must be a simple folder name (letters, numbers, dot, underscore or hyphen).")
-    if not all(ch.isalnum() or ch in "._-" for ch in value):
-        raise ValueError("Agent ID contains unsupported characters.")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", value):
+        raise ValueError("Agent ID must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}.")
     return value
 
 
@@ -635,6 +635,14 @@ def main() -> int:
     parser.add_argument("--test-api", action="store_true", help="Make a live HTTPS /models check for supported providers.")
     parser.add_argument("--storage-check", action="store_true", help="Create and verify the Core, Agent and Model data roots.")
     parser.add_argument("--agent-id", default=os.getenv("XLPRIME_AGENT_ID", "default"), help="Agent-specific private storage folder name.")
+    parser.add_argument("--agent-create", metavar="AGENT_ID", help="Create a registered Agent.")
+    parser.add_argument("--agent-name", default="", help="Display name for --agent-create.")
+    parser.add_argument("--agent-purpose", default="", help="Purpose for --agent-create.")
+    parser.add_argument("--agent-list", action="store_true", help="List registered Agents.")
+    parser.add_argument("--agent-show", metavar="AGENT_ID", help="Show an Agent manifest.")
+    parser.add_argument("--agent-disable", metavar="AGENT_ID", help="Disable an Agent (requires --owner-approved).")
+    parser.add_argument("--agent-enable", metavar="AGENT_ID", help="Enable an Agent (requires --owner-approved).")
+    parser.add_argument("--agent-grant", metavar="CAPABILITY", help="Grant capability to --agent-id (requires --owner-approved).")
     parser.add_argument("--memory-add", help="Add memory content (shell history may retain command arguments; avoid secrets).")
     parser.add_argument("--memory-layer", choices=["temporary", "secondary"], default="temporary")
     parser.add_argument("--memory-source", help="Required provenance label for --memory-add.")
@@ -648,27 +656,47 @@ def main() -> int:
     args = parser.parse_args()
 
     print_banner()
-    if args.memory_add or args.memory_list or args.memory_search or args.memory_promote or args.memory_archive:
+    if (args.agent_create or args.agent_list or args.agent_show or args.agent_disable or
+            args.agent_enable or args.agent_grant or args.memory_add or args.memory_list or
+            args.memory_search or args.memory_promote or args.memory_archive):
         try:
             paths = resolve_storage_paths(args.agent_id)
             storage_status = check_storage(paths)
             if not storage_status.get("ok"):
                 print("Persistent storage is unavailable; memory operation cancelled.", file=sys.stderr)
                 return 4
-            if args.memory_add:
+            ensure_agent_registry(paths)
+            if args.agent_create:
+                result = create_agent(paths, args.agent_create, args.agent_name, args.agent_purpose)
+                print(json.dumps({k: v for k, v in result.items() if k != "config"}, ensure_ascii=False, indent=2))
+            elif args.agent_list:
+                print(json.dumps(list_agents(paths), ensure_ascii=False, indent=2))
+            elif args.agent_show:
+                print(json.dumps(get_agent(paths, args.agent_show, include_config=True), ensure_ascii=False, indent=2))
+            elif args.agent_disable:
+                print(json.dumps(set_agent_status(paths, args.agent_disable, False, args.owner_approved), indent=2))
+            elif args.agent_enable:
+                print(json.dumps(set_agent_status(paths, args.agent_enable, True, args.owner_approved), indent=2))
+            elif args.agent_grant:
+                print(json.dumps(grant_agent_capability(paths, args.agent_id, args.agent_grant, args.owner_approved), indent=2))
+            elif args.memory_add:
                 if not args.memory_source:
                     raise ValueError("--memory-source is required when adding memory.")
-                result = add_memory(paths, args.memory_add, args.memory_source, args.memory_layer, args.memory_confidence)
+                result = agent_add_memory(paths, args.agent_id, args.memory_add, args.memory_source, args.memory_layer, args.memory_confidence)
                 print(json.dumps(result, ensure_ascii=False, indent=2))
             elif args.memory_list:
-                print(json.dumps(list_memory(paths, args.memory_list), ensure_ascii=False, indent=2))
+                scoped = agent_memory_paths(paths, args.agent_id)
+                authorize_agent(paths, args.agent_id, "memory.read_own")
+                if args.memory_list == "prime":
+                    authorize_agent(paths, args.agent_id, "memory.read_prime")
+                print(json.dumps(list_memory(scoped, args.memory_list), ensure_ascii=False, indent=2))
             elif args.memory_search:
-                print(json.dumps(search_memory(paths, args.memory_search), ensure_ascii=False, indent=2))
+                print(json.dumps(agent_search_memory(paths, args.agent_id, args.memory_search), ensure_ascii=False, indent=2))
             elif args.memory_promote:
-                result = promote_memory(paths, args.memory_promote, args.owner_approved)
+                result = agent_promote_memory(paths, args.agent_id, args.memory_promote, args.owner_approved)
                 print(json.dumps(result, ensure_ascii=False, indent=2))
             elif args.memory_archive:
-                result = archive_memory(paths, args.memory_archive, args.memory_archive_layer, args.owner_approved)
+                result = agent_archive_memory(paths, args.agent_id, args.memory_archive, args.memory_archive_layer, args.owner_approved)
                 print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         except (ValueError, RuntimeError, PermissionError, KeyError) as exc:
