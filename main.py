@@ -17,6 +17,8 @@ import getpass
 import json
 import os
 import platform
+import tempfile
+from pathlib import Path
 import sys
 import urllib.error
 import urllib.request
@@ -49,6 +51,78 @@ def detect_runtime() -> str:
     if "TERMUX_VERSION" in os.environ or os.path.isdir("/data/data/com.termux"):
         return "termux"
     return platform.system().lower()
+
+
+@dataclass
+class StoragePaths:
+    core: Path
+    agents: Path
+    agent: Path
+    models: Path
+
+
+def _safe_agent_id(agent_id: str) -> str:
+    value = agent_id.strip()
+    if not value or value in {".", ".."} or any(ch in value for ch in ("/", "\\\\", "\\0")):
+        raise ValueError("Agent ID must be a simple folder name (letters, numbers, dot, underscore or hyphen).")
+    if not all(ch.isalnum() or ch in "._-" for ch in value):
+        raise ValueError("Agent ID contains unsupported characters.")
+    return value
+
+
+def resolve_storage_paths(agent_id: str = "default") -> StoragePaths:
+    """Resolve independent persistent roots; never place runtime data in the source checkout."""
+    agent_id = _safe_agent_id(agent_id)
+    runtime = detect_runtime()
+    if runtime == "colab":
+        base = Path(os.getenv("XLPRIME_DATA_ROOT", "/content/drive/MyDrive"))
+        defaults = {
+            "core": base / "XL-PRIME-CORE",
+            "agents": base / "XL-PRIME-AGENTS",
+            "models": base / "XL-PRIME-MODELS",
+        }
+    elif runtime == "termux":
+        base = Path(os.getenv("XLPRIME_DATA_ROOT", str(Path.home() / "xl-prime-data")))
+        defaults = {"core": base / "XL-PRIME-CORE", "agents": base / "XL-PRIME-AGENTS", "models": base / "XL-PRIME-MODELS"}
+    elif runtime == "windows":
+        local = os.getenv("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))
+        base = Path(os.getenv("XLPRIME_DATA_ROOT", str(Path(local) / "XLPrime" / "data")))
+        defaults = {"core": base / "XL-PRIME-CORE", "agents": base / "XL-PRIME-AGENTS", "models": base / "XL-PRIME-MODELS"}
+    else:
+        base = Path(os.getenv("XLPRIME_DATA_ROOT", str(Path.home() / ".xl-prime" / "data")))
+        defaults = {"core": base / "XL-PRIME-CORE", "agents": base / "XL-PRIME-AGENTS", "models": base / "XL-PRIME-MODELS"}
+
+    core = Path(os.getenv("XLPRIME_CORE_ROOT", str(defaults["core"]))).expanduser()
+    agents = Path(os.getenv("XLPRIME_AGENTS_ROOT", str(defaults["agents"]))).expanduser()
+    models = Path(os.getenv("XLPRIME_MODELS_ROOT", str(defaults["models"]))).expanduser()
+    return StoragePaths(core=core, agents=agents, agent=agents / agent_id, models=models)
+
+
+def check_storage(paths: StoragePaths, create: bool = True) -> dict:
+    """Create roots if requested and verify each with a temporary write/read/delete probe."""
+    results = {}
+    for label, path in (("core", paths.core), ("agents", paths.agent), ("models", paths.models)):
+        try:
+            if create:
+                path.mkdir(parents=True, exist_ok=True)
+            if not path.is_dir():
+                raise OSError("directory does not exist")
+            with tempfile.NamedTemporaryFile(prefix=".xlprime-health-", dir=str(path), delete=False) as handle:
+                probe = Path(handle.name)
+                handle.write(b"xl-prime-storage-health")
+                handle.flush()
+                os.fsync(handle.fileno())
+            try:
+                if probe.read_bytes() != b"xl-prime-storage-health":
+                    raise OSError("read-back verification failed")
+            finally:
+                probe.unlink(missing_ok=True)
+            results[label] = {"ok": True, "path": str(path), "read_write": True}
+        except Exception as exc:
+            results[label] = {"ok": False, "path": str(path), "error": type(exc).__name__}
+    results["ok"] = all(item["ok"] for item in results.values() if isinstance(item, dict))
+    results["runtime"] = detect_runtime()
+    return results
 
 
 def _colab_secret(names: list[str]) -> Optional[str]:
@@ -165,9 +239,24 @@ def main() -> int:
     parser.add_argument("--base-url", default=os.getenv("XLPRIME_BASE_URL"))
     parser.add_argument("--check", action="store_true", help="Check credentials and print safe connection metadata.")
     parser.add_argument("--test-api", action="store_true", help="Make a live HTTPS /models check for supported providers.")
+    parser.add_argument("--storage-check", action="store_true", help="Create and verify the Core, Agent and Model data roots.")
+    parser.add_argument("--agent-id", default=os.getenv("XLPRIME_AGENT_ID", "default"), help="Agent-specific private storage folder name.")
     args = parser.parse_args()
 
     print_banner()
+    if args.storage_check:
+        try:
+            paths = resolve_storage_paths(args.agent_id)
+            status = check_storage(paths)
+            print(json.dumps(status, indent=2))
+            if not status["ok"]:
+                if detect_runtime() == "colab":
+                    print("Drive storage is unavailable. Mount Google Drive and grant access, then retry.", file=sys.stderr)
+                return 4
+            return 0
+        except (ValueError, OSError) as exc:
+            print(f"Storage setup error: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 4
     try:
         connection = build_connection(args.provider, args.model, args.base_url, interactive=True)
         valid, message = validate_connection(connection)
