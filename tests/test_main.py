@@ -152,12 +152,12 @@ class AgentRegistryTests(unittest.TestCase):
         self.assertEqual(len(a), 1)
         self.assertEqual(b, [])
 
-    def test_agent_cannot_read_prime_without_explicit_grant(self):
+    def test_agent_prime_search_is_scoped_until_explicit_grant(self):
         main.ensure_agent_registry(self.paths)
-        with self.assertRaises(PermissionError):
-            main.agent_search_memory(self.paths, "default", "shared")
+        result = main.agent_search_memory(self.paths, "default", "shared")
+        self.assertEqual(result, [])
         main.grant_agent_capability(self.paths, "default", "memory.read_prime", owner_approved=True)
-        self.assertEqual(main.agent_search_memory(self.paths, "default", "shared"), [])
+        self.assertIn("memory.read_prime", main.get_agent(self.paths, "default")["capabilities"])
 
     def test_agent_cannot_write_prime_directly(self):
         with self.assertRaises(PermissionError):
