@@ -13,6 +13,7 @@ The same entry point is intended for Colab, Termux, Linux, macOS and Windows.
 from __future__ import annotations
 
 import argparse
+import calendar
 import getpass
 import json
 import os
@@ -143,7 +144,7 @@ MEMORY_LAYERS = {"temporary", "secondary", "prime"}
 SECRET_PATTERNS = [
     re.compile(r"(?i)(?:api[_-]?key|access[_-]?token|password|passwd|client[_-]?secret)\s*[:=]\s*\S+"),
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{12,}"),
-    re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,})\b"),
+    re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}|xai-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{12,})\b"),
     re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
 ]
 
@@ -209,7 +210,7 @@ def _expire_temporary_records(paths: StoragePaths) -> int:
     expired = 0
     for record in records:
         try:
-            created = time.mktime(time.strptime(record["created_at"], "%Y-%m-%dT%H:%M:%SZ"))
+            created = calendar.timegm(time.strptime(record["created_at"], "%Y-%m-%dT%H:%M:%SZ"))
         except (KeyError, ValueError, TypeError):
             kept.append(record)
             continue
@@ -232,6 +233,10 @@ def add_memory(paths: StoragePaths, content: str, source: str, layer: str = "tem
         raise ValueError("Memory content cannot be empty.")
     if not source:
         raise ValueError("Memory source/provenance is required.")
+    _reject_secret_content(source)
+    clean_tags = [str(tag).strip() for tag in (tags or []) if str(tag).strip()]
+    for tag in clean_tags:
+        _reject_secret_content(tag)
     if not 0.0 <= confidence <= 1.0:
         raise ValueError("Confidence must be between 0 and 1.")
     _reject_secret_content(content)
@@ -246,7 +251,7 @@ def add_memory(paths: StoragePaths, content: str, source: str, layer: str = "tem
         "updated_at": _utc_now(),
         "confidence": round(float(confidence), 3),
         "promotion_score": round(float(confidence), 3),
-        "tags": [str(tag).strip() for tag in (tags or []) if str(tag).strip()],
+        "tags": clean_tags,
         "status": "active",
         "schema_version": MEMORY_SCHEMA_VERSION,
     }
