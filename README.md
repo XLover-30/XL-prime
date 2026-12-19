@@ -108,6 +108,23 @@ python main.py --memory-archive MEMORY_ID --memory-archive-layer secondary
 
 Do not put sensitive notes in shell command arguments: terminal history may retain them. Multiple simultaneous writers to the same Drive memory files are not supported yet. Search is lexical; semantic retrieval and automatic extraction are future work.
 
+## Agent Registry & Isolation (Phase 4 MVP)
+
+Agents are registered in the Core registry at `agent-registry/REGISTRY.json`. Each Agent receives a private data root under `XL-PRIME-AGENTS/<agent_id>`, with separate memory, state and config directories. The registry stores non-secret manifests only.
+
+Examples:
+
+```bash
+python main.py --agent-list
+python main.py --agent-create research --agent-name "Research Agent" --agent-purpose "Research and synthesis"
+python main.py --agent-show research
+python main.py --agent-disable research --owner-approved
+python main.py --agent-enable research --owner-approved
+python main.py --agent-grant memory.read_prime --agent-id research --owner-approved
+```
+
+Agent memory operations are scoped to the registered, enabled Agent. Unknown/disabled Agents are denied; Temporary and Secondary Memory remain private; Prime Memory read access requires an explicit capability grant; Agents cannot write directly to Prime. Capability grants and lifecycle changes require the local `--owner-approved` flag. This is a single-owner MVP, not authenticated multi-user security. The runtime operator can bypass local CLI controls, and concurrent registry/memory writers are not yet supported.
+
 ## Current implementation boundary
 
-The bootstrap, device-local API credential plumbing, storage-root resolution and read/write health checks are implemented. Automatic memory extraction, semantic retrieval, Agent registry/isolation, Sync, backup/restore and Training are not implemented yet. Unsupported provider live-test adapters will be added separately. No key is persisted by this version.
+The bootstrap, device-local API credential plumbing, storage-root resolution and read/write health checks are implemented. Automatic memory extraction, semantic retrieval, Sync/recovery, backup/restore, full governance, Skill/Agent factories, training and Universe/UI modules are not implemented yet. Unsupported provider live-test adapters will be added separately. No key is persisted by this version.
