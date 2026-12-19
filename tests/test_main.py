@@ -154,10 +154,14 @@ class AgentRegistryTests(unittest.TestCase):
 
     def test_agent_prime_search_is_scoped_until_explicit_grant(self):
         main.ensure_agent_registry(self.paths)
-        result = main.agent_search_memory(self.paths, "default", "shared")
-        self.assertEqual(result, [])
+        prime_record = {"id": "shared-1", "content": "shared durable knowledge", "layer": "prime",
+                        "source": "test_fixture", "created_at": main._utc_now(), "confidence": 1.0,
+                        "tags": [], "status": "active", "schema_version": main.MEMORY_SCHEMA_VERSION}
+        main._write_memory_records(main._memory_file(self.paths, "prime"), [prime_record])
+        self.assertEqual(main.agent_search_memory(self.paths, "default", "shared"), [])
         main.grant_agent_capability(self.paths, "default", "memory.read_prime", owner_approved=True)
-        self.assertIn("memory.read_prime", main.get_agent(self.paths, "default")["capabilities"])
+        matches = main.agent_search_memory(self.paths, "default", "shared")
+        self.assertEqual([item["id"] for item in matches], ["shared-1"])
 
     def test_agent_cannot_write_prime_directly(self):
         with self.assertRaises(PermissionError):
