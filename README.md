@@ -86,6 +86,28 @@ Override with `XLPRIME_DATA_ROOT`, or set `XLPRIME_CORE_ROOT`, `XLPRIME_AGENTS_R
 - `python main.py --test-api` — live HTTPS check for OpenAI-compatible providers.
 - `python main.py --provider groq --model llama-3.3-70b-versatile --check`
 
+## Three-layer Memory (Phase 3)
+
+The single `main.py` entry point supports:
+
+- Add Temporary or Secondary records with required source/provenance and confidence.
+- List a layer (content is omitted from list output), search all layers, archive records and inspect stable IDs.
+- Promote Secondary → Prime only with `--owner-approved` and confidence >= 0.80.
+- Temporary records expire after seven days when read/searched. Mutations snapshot the previous JSON state before atomic replacement.
+- Credential-like content/private-key blocks are rejected. Memory is stored outside the Git checkout: Temporary/Secondary under the Agent root; Prime under the shared Core root.
+
+Examples:
+
+```bash
+python main.py --memory-add "Project note" --memory-layer secondary --memory-source "owner_note" --memory-confidence 0.9
+python main.py --memory-list secondary
+python main.py --memory-search "project note"
+python main.py --memory-promote MEMORY_ID --owner-approved
+python main.py --memory-archive MEMORY_ID --memory-archive-layer secondary
+```
+
+Do not put sensitive notes in shell command arguments: terminal history may retain them. Multiple simultaneous writers to the same Drive memory files are not supported yet. Search is lexical; semantic retrieval and automatic extraction are future work.
+
 ## Current implementation boundary
 
-The bootstrap, device-local API credential plumbing, storage-root resolution and read/write health checks are implemented. Memory, Agent registry, Sync, backup/restore and Training are not implemented yet. Unsupported provider live-test adapters will be added separately. No key is persisted by this version.
+The bootstrap, device-local API credential plumbing, storage-root resolution and read/write health checks are implemented. Automatic memory extraction, semantic retrieval, Agent registry/isolation, Sync, backup/restore and Training are not implemented yet. Unsupported provider live-test adapters will be added separately. No key is persisted by this version.
