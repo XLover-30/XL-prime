@@ -17,6 +17,9 @@ import getpass
 import json
 import os
 import platform
+import re
+import time
+import uuid
 import tempfile
 from pathlib import Path
 import sys
@@ -26,7 +29,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 APP_NAME = "XL PRIME"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.3.0"
 PROVIDERS = {
     "openai": {"env": "OPENAI_API_KEY", "base_url": "https://api.openai.com/v1"},
     "gemini": {"env": "GEMINI_API_KEY", "base_url": "https://generativelanguage.googleapis.com/v1beta"},
@@ -130,6 +133,211 @@ def check_storage(paths: StoragePaths, create: bool = True) -> dict:
     results["ok"] = all(item["ok"] for item in results.values() if isinstance(item, dict))
     results["runtime"] = detect_runtime()
     return results
+
+
+
+
+MEMORY_SCHEMA_VERSION = 1
+TEMPORARY_MEMORY_TTL_SECONDS = 7 * 24 * 60 * 60
+MEMORY_LAYERS = {"temporary", "secondary", "prime"}
+SECRET_PATTERNS = [
+    re.compile(r"(?i)(?:api[_-]?key|access[_-]?token|password|passwd|client[_-]?secret)\s*[:=]\s*\S+"),
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{12,}"),
+    re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,})\b"),
+    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+]
+
+
+def _reject_secret_content(content: str) -> None:
+    if any(pattern.search(content) for pattern in SECRET_PATTERNS):
+        raise ValueError("Memory write blocked: content appears to contain a credential or private key.")
+
+
+def _memory_file(paths: StoragePaths, layer: str) -> Path:
+    if layer == "temporary":
+        return paths.agent / "memory" / "TEMPORARY.json"
+    if layer == "secondary":
+        return paths.agent / "memory" / "SECONDARY.json"
+    if layer == "prime":
+        return paths.core / "prime-memory" / "PRIME.json"
+    raise ValueError("Unknown memory layer. Choose temporary, secondary or prime.")
+
+
+def _load_memory_records(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Memory file could not be read safely: {type(exc).__name__}") from exc
+    if not isinstance(payload, dict) or payload.get("schema_version") != MEMORY_SCHEMA_VERSION:
+        raise RuntimeError("Unsupported or invalid memory schema; refusing to overwrite it.")
+    records = payload.get("records")
+    if not isinstance(records, list) or not all(isinstance(item, dict) for item in records):
+        raise RuntimeError("Memory records are malformed; refusing to overwrite them.")
+    return records
+
+
+def _write_memory_records(path: Path, records: list[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        versions = path.parent / "versions" / path.stem
+        versions.mkdir(parents=True, exist_ok=True)
+        snapshot = versions / f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}.json"
+        snapshot.write_bytes(path.read_bytes())
+    payload = {"schema_version": MEMORY_SCHEMA_VERSION, "updated_at": _utc_now(), "records": records}
+    temporary = path.with_name(path.name + ".tmp-" + uuid.uuid4().hex)
+    try:
+        with temporary.open("x", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _utc_now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _expire_temporary_records(paths: StoragePaths) -> int:
+    path = _memory_file(paths, "temporary")
+    records = _load_memory_records(path)
+    cutoff = time.time() - TEMPORARY_MEMORY_TTL_SECONDS
+    kept = []
+    expired = 0
+    for record in records:
+        try:
+            created = time.mktime(time.strptime(record["created_at"], "%Y-%m-%dT%H:%M:%SZ"))
+        except (KeyError, ValueError, TypeError):
+            kept.append(record)
+            continue
+        if created < cutoff:
+            expired += 1
+        else:
+            kept.append(record)
+    if expired:
+        _write_memory_records(path, kept)
+    return expired
+
+
+def add_memory(paths: StoragePaths, content: str, source: str, layer: str = "temporary",
+               confidence: float = 0.5, tags: Optional[list[str]] = None) -> dict:
+    if layer not in {"temporary", "secondary"}:
+        raise ValueError("New memories may be added only to temporary or secondary layers; Prime requires promotion.")
+    content = content.strip()
+    source = source.strip()
+    if not content:
+        raise ValueError("Memory content cannot be empty.")
+    if not source:
+        raise ValueError("Memory source/provenance is required.")
+    if not 0.0 <= confidence <= 1.0:
+        raise ValueError("Confidence must be between 0 and 1.")
+    _reject_secret_content(content)
+    path = _memory_file(paths, layer)
+    records = _load_memory_records(path)
+    record = {
+        "id": uuid.uuid4().hex,
+        "content": content,
+        "layer": layer,
+        "source": source,
+        "created_at": _utc_now(),
+        "updated_at": _utc_now(),
+        "confidence": round(float(confidence), 3),
+        "promotion_score": round(float(confidence), 3),
+        "tags": [str(tag).strip() for tag in (tags or []) if str(tag).strip()],
+        "status": "active",
+        "schema_version": MEMORY_SCHEMA_VERSION,
+    }
+    records.append(record)
+    _write_memory_records(path, records)
+    return {key: value for key, value in record.items() if key != "content"} | {"content_length": len(content)}
+
+
+def list_memory(paths: StoragePaths, layer: str) -> list[dict]:
+    if layer not in MEMORY_LAYERS:
+        raise ValueError("Unknown memory layer.")
+    if layer == "temporary":
+        _expire_temporary_records(paths)
+    records = _load_memory_records(_memory_file(paths, layer))
+    # CLI/status output omits content by default; callers can explicitly retrieve it.
+    return [{key: value for key, value in item.items() if key != "content"} for item in records]
+
+
+def search_memory(paths: StoragePaths, query: str, layers: Optional[list[str]] = None) -> list[dict]:
+    terms = [term.casefold() for term in query.split() if term.strip()]
+    if not terms:
+        raise ValueError("Search query cannot be empty.")
+    selected = layers or ["temporary", "secondary", "prime"]
+    matches = []
+    for layer in selected:
+        if layer not in MEMORY_LAYERS:
+            raise ValueError("Unknown memory layer.")
+        if layer == "temporary":
+            _expire_temporary_records(paths)
+        for record in _load_memory_records(_memory_file(paths, layer)):
+            haystack = (record.get("content", "") + " " + " ".join(record.get("tags", []))).casefold()
+            score = sum(1 for term in terms if term in haystack)
+            if score:
+                matches.append({
+                    "id": record.get("id"), "layer": layer, "source": record.get("source"),
+                    "confidence": record.get("confidence"), "created_at": record.get("created_at"),
+                    "match_score": score, "content": record.get("content", ""),
+                })
+    return sorted(matches, key=lambda item: (item["match_score"], item.get("confidence") or 0), reverse=True)
+
+
+def promote_memory(paths: StoragePaths, memory_id: str, owner_approved: bool = False) -> dict:
+    if not owner_approved:
+        raise PermissionError("Prime Memory promotion requires explicit Owner approval.")
+    source_path = _memory_file(paths, "secondary")
+    source_records = _load_memory_records(source_path)
+    target_path = _memory_file(paths, "prime")
+    target_records = _load_memory_records(target_path)
+    record = next((item for item in source_records if item.get("id") == memory_id), None)
+    if record is None:
+        raise KeyError("Secondary Memory record not found.")
+    if float(record.get("confidence", 0)) < 0.8:
+        raise ValueError("Promotion blocked: confidence must be at least 0.80.")
+    _reject_secret_content(record.get("content", ""))
+    if any(item.get("id") == memory_id for item in target_records):
+        raise ValueError("Memory is already present in Prime Memory.")
+    promoted = dict(record)
+    promoted.update({
+        "layer": "prime",
+        "updated_at": _utc_now(),
+        "promoted_at": _utc_now(),
+        "promotion_approved": True,
+        "promotion_score": round(float(record["confidence"]), 3),
+    })
+    target_records.append(promoted)
+    _write_memory_records(target_path, target_records)
+    source_records = [item for item in source_records if item.get("id") != memory_id]
+    _write_memory_records(source_path, source_records)
+    return {key: value for key, value in promoted.items() if key != "content"} | {"content_length": len(promoted.get("content", ""))}
+
+
+def archive_memory(paths: StoragePaths, memory_id: str, layer: str,
+                   owner_approved: bool = False) -> dict:
+    if layer not in MEMORY_LAYERS:
+        raise ValueError("Unknown memory layer.")
+    if layer == "prime" and not owner_approved:
+        raise PermissionError("Archiving Prime Memory requires explicit Owner approval.")
+    source_path = _memory_file(paths, layer)
+    records = _load_memory_records(source_path)
+    record = next((item for item in records if item.get("id") == memory_id), None)
+    if record is None:
+        raise KeyError("Memory record not found.")
+    archive_path = source_path.parent / "ARCHIVE.json"
+    archived = _load_memory_records(archive_path)
+    item = dict(record)
+    item.update({"status": "archived", "archived_at": _utc_now(), "archived_from": layer})
+    archived.append(item)
+    _write_memory_records(archive_path, archived)
+    _write_memory_records(source_path, [entry for entry in records if entry.get("id") != memory_id])
+    return {"id": memory_id, "archived_from": layer, "status": "archived"}
+
 
 
 def _colab_secret(names: list[str]) -> Optional[str]:
@@ -248,9 +456,45 @@ def main() -> int:
     parser.add_argument("--test-api", action="store_true", help="Make a live HTTPS /models check for supported providers.")
     parser.add_argument("--storage-check", action="store_true", help="Create and verify the Core, Agent and Model data roots.")
     parser.add_argument("--agent-id", default=os.getenv("XLPRIME_AGENT_ID", "default"), help="Agent-specific private storage folder name.")
+    parser.add_argument("--memory-add", help="Add memory content (shell history may retain command arguments; avoid secrets).")
+    parser.add_argument("--memory-layer", choices=["temporary", "secondary"], default="temporary")
+    parser.add_argument("--memory-source", help="Required provenance label for --memory-add.")
+    parser.add_argument("--memory-confidence", type=float, default=0.5)
+    parser.add_argument("--memory-list", choices=sorted(MEMORY_LAYERS))
+    parser.add_argument("--memory-search", help="Search memory content.")
+    parser.add_argument("--memory-promote", metavar="MEMORY_ID", help="Promote Secondary Memory to Prime Memory.")
+    parser.add_argument("--memory-archive", metavar="MEMORY_ID", help="Archive a memory record.")
+    parser.add_argument("--memory-archive-layer", choices=sorted(MEMORY_LAYERS), default="secondary")
+    parser.add_argument("--owner-approved", action="store_true", help="Explicitly approve a Prime Memory promotion/archive.")
     args = parser.parse_args()
 
     print_banner()
+    if args.memory_add or args.memory_list or args.memory_search or args.memory_promote or args.memory_archive:
+        try:
+            paths = resolve_storage_paths(args.agent_id)
+            storage_status = check_storage(paths)
+            if not storage_status.get("ok"):
+                print("Persistent storage is unavailable; memory operation cancelled.", file=sys.stderr)
+                return 4
+            if args.memory_add:
+                if not args.memory_source:
+                    raise ValueError("--memory-source is required when adding memory.")
+                result = add_memory(paths, args.memory_add, args.memory_source, args.memory_layer, args.memory_confidence)
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            elif args.memory_list:
+                print(json.dumps(list_memory(paths, args.memory_list), ensure_ascii=False, indent=2))
+            elif args.memory_search:
+                print(json.dumps(search_memory(paths, args.memory_search), ensure_ascii=False, indent=2))
+            elif args.memory_promote:
+                result = promote_memory(paths, args.memory_promote, args.owner_approved)
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            elif args.memory_archive:
+                result = archive_memory(paths, args.memory_archive, args.memory_archive_layer, args.owner_approved)
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        except (ValueError, RuntimeError, PermissionError, KeyError) as exc:
+            print(f"Memory operation blocked: {exc}", file=sys.stderr)
+            return 5
     if args.storage_check:
         try:
             paths = resolve_storage_paths(args.agent_id)
