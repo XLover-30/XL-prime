@@ -3,11 +3,11 @@
 ## Phase 0 — Planning & Security Baseline
 Approve architecture, device-local credential policy, data boundaries, interfaces and acceptance criteria. Exit: no unresolved secret-storage design.
 
-## Phase 1 — Single-file Bootstrap & API Connection (CURRENT)
+## Phase 1 — Single-file Bootstrap & API Connection (IMPLEMENTED BASELINE)
 Implement repository-root `main.py` as the common Python entry point. Detect Colab/Termux/desktop runtime; resolve credentials from Colab Secrets or device-local environment/secret source; validate without logging or persisting keys; initialize provider adapters. Add `.gitignore`, setup documentation and synthetic credential tests. Exit: Colab Secret can be read after clone; missing key fails safely; repository contains no key; same CLI works on a local device with environment injection.
 
-## Phase 2 — Colab Runtime & Storage
-Clone source, mount Drive, validate read/write, resolve separate Core/Agent/Model roots, implement storage adapter and health checks. Exit: restart persistence works; missing Drive causes safe failure.
+## Phase 2 — Colab Runtime & Storage (IMPLEMENTATION IN PROGRESS)
+`main.py` now resolves separate Core/Agent/Model roots for Colab and local platforms, rejects unsafe Agent IDs, checks read/write by a temporary probe, and fails safely when Colab Drive is not mounted. Colab launcher runs the storage check. CI compiles Python and runs unit tests. Remaining exit criteria: verify real Colab Drive mount/read-only behavior, restart persistence, and Owner acceptance.
 
 ## Phase 3 — Three-layer Memory
 Implement Temporary, Secondary and Prime Memory, metadata/provenance, extraction, scoring, promotion, retrieval, archive and versioning. Exit: promotion and provenance tests pass.
