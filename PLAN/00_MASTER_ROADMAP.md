@@ -9,10 +9,11 @@ Implement repository-root `main.py` as the common Python entry point. Detect Col
 ## Phase 2 — Colab Runtime & Storage (IMPLEMENTATION IN PROGRESS)
 `main.py` now resolves separate Core/Agent/Model roots for Colab and local platforms, rejects unsafe Agent IDs, checks read/write by a temporary probe, and fails safely when Colab Drive is not mounted. Colab launcher runs the storage check. CI compiles Python and runs unit tests. Remaining exit criteria: verify real Colab Drive mount/read-only behavior, restart persistence, and Owner acceptance.
 
-## Phase 3 — Three-layer Memory
-Implement Temporary, Secondary and Prime Memory, metadata/provenance, extraction, scoring, promotion, retrieval, archive and versioning. Exit: promotion and provenance tests pass.
+## Phase 3 — Three-layer Memory (IMPLEMENTATION IN PROGRESS)
+`main.py` implements Agent-private Temporary (seven-day expiry) and Secondary Memory, Core-shared Prime Memory, provenance/confidence metadata, lexical search, secret-pattern rejection, version snapshots, archive and explicit Owner-approved promotion at confidence >= 0.80. Remaining: automatic conversation extraction, semantic retrieval, concurrent-writer safety, transactional promotion/recovery and Owner acceptance.
 
 ## Phase 4 — Agent Registry & Isolation
+Agent manifests, lifecycle, dedicated memory/state/config, shared Prime Memory broker. Exit: unauthorized cross-Agent access is denied.
 Agent manifests, lifecycle, dedicated memory/state/config, shared Prime Memory broker. Exit: unauthorized cross-Agent access is denied.
 
 ## Phase 5 — Auto Sync & Recovery
